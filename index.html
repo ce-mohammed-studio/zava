@@ -510,13 +510,20 @@
     setTimeout(() => { t.style.transition='opacity .3s, transform .3s'; t.style.opacity='0'; t.style.transform='translateY(10px)'; setTimeout(()=>t.remove(),300); }, 2600);
   }
 
+  function escapeHtml(str) {
+    if (!str) return '';
+    return str.replace(/[&<>'"]/g, 
+      tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
+    );
+  }
+
   /* ---------- HELPER: CLEAN IMAGE URL ---------- */
   function cleanImageUrl(url){
     if (!url) return '';
     return url.trim();
   }
 
-  /* ---------- DIRECT UPLOAD FROM PHONE/PC ---------- */
+  /* ---------- DIRECT UPLOAD WITH AUTO RESIZE/CONVERT FOR IPHONE ---------- */
   const pImageFile = document.getElementById('pImageFile');
   const pImageInput = document.getElementById('pImage');
   const imgPreview = document.getElementById('imgPreview');
@@ -525,11 +532,47 @@
     const file = e.target.files[0];
     if (!file) return;
 
-    showToast('جاري رفع الصورة بجودة عالية...');
-    const formData = new FormData();
-    formData.append('image', file);
+    showToast('جاري معالجة ورفع الصورة...');
 
     try {
+      // معالجة وتحويل الصورة عبر Canvas لضمان قبولها مهما كانت صيغتها في الآيفون
+      const compressedBlob = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (event) => {
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement('canvas');
+            let width = img.width;
+            let height = img.height;
+            const maxDim = 1200;
+            if (width > maxDim || height > maxDim) {
+              if (width > height) {
+                height = Math.round((height * maxDim) / width);
+                width = maxDim;
+              } else {
+                width = Math.round((width * maxDim) / height);
+                height = maxDim;
+              }
+            }
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, width, height);
+            canvas.toBlob((blob) => {
+              if (blob) resolve(blob);
+              else reject(new Error('Canvas blob failed'));
+            }, 'image/jpeg', 0.85);
+          };
+          img.onerror = reject;
+          img.src = event.target.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+
+      const formData = new FormData();
+      formData.append('image', compressedBlob, 'upload.jpg');
+
       const res = await fetch(`https://api.imgbb.com/1/upload?key=${IMGBB_API_KEY}`, {
         method: 'POST',
         body: formData
@@ -546,7 +589,7 @@
       }
     } catch(err) {
       console.error(err);
-      showToast('حدث خطأ أثناء الاتصال بخدمة الرفع', 'err');
+      showToast('حدث خطأ أثناء معالجة الصورة أو الرفع', 'err');
     }
   });
 
@@ -706,98 +749,119 @@
 
   productForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const data = {
-      name: document.getElementById('pName').value.trim(),
-      price: Number(document.getElementById('pPrice').value) || 0,
-      category: document.getElementById('pCategory').value.trim(),
-      image: document.getElementById('pImage').value.trim(),
-      description: document.getElementById('pDesc').value.trim(),
-    };
-    if (!data.name || !data.category){
-      showToast('يرجى تعبئة اسم المنتج والتصنيف', 'err');
+    if (!isAdmin) return;
+
+    const name = document.getElementById('pName').value.trim();
+    const price = Number(document.getElementById('pPrice').value);
+    const category = document.getElementById('pCategory').value.trim();
+    const image = document.getElementById('pImage').value.trim();
+    const description = document.getElementById('pDesc').value.trim();
+
+    if (!name || isNaN(price) || !category) {
+      showToast('يرجى ملء الحقول المطلوبة', 'err');
       return;
     }
-    submitBtn.disabled = true;
-    try{
-      if (editingId){
-        await productsRef.doc(editingId).update(data);
-        showToast('تم حفظ التعديلات بنجاح');
+
+    const payload = {
+      name,
+      price,
+      category,
+      image,
+      description,
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    };
+
+    try {
+      submitBtn.disabled = true;
+      if (editingId) {
+        delete payload.createdAt; // لا نعدل تاريخ الإنشاء الأصلي
+        await productsRef.doc(editingId).update(payload);
+        showToast('تم تحديث المنتج بنجاح!');
       } else {
-        await productsRef.add({ ...data, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
-        showToast('تمت إضافة المنتج بنجاح');
+        await productsRef.add(payload);
+        showToast('تمت إضافة المنتج بنجاح!');
       }
       resetForm();
-    } catch(err){
+    } catch(err) {
       console.error(err);
-      showToast('حدث خطأ أثناء الحفظ، حاول مرة أخرى', 'err');
+      showToast('حدث خطأ أثناء حفظ المنتج', 'err');
     } finally {
       submitBtn.disabled = false;
     }
   });
 
   async function deleteProduct(id){
-    const p = products.find(x => x.id === id);
-    if (!confirm(`هل أنت متأكد من حذف "${p ? p.name : 'هذا المنتج'}"؟`)) return;
-    try{
-      await productsRef.doc(id).delete();
-      showToast('تم حذف المنتج');
-      if (editingId === id) resetForm();
-    } catch(err){
-      console.error(err);
-      showToast('تعذّر حذف المنتج', 'err');
+    if (!isAdmin) return;
+    if (confirm('هل أنت متأكد من حذف هذا المنتج؟')) {
+      try {
+        await productsRef.doc(id).delete();
+        showToast('تم حذف المنتج');
+      } catch(err) {
+        console.error(err);
+        showToast('فشل الحذف', 'err');
+      }
     }
   }
 
-  /* ---------- ADMIN LOGIN / LOGOUT ---------- */
+  /* ---------- AUTH / ADMIN MODAL ---------- */
   const loginOverlay = document.getElementById('loginOverlay');
+  const openLoginBtn = document.getElementById('openLoginBtn');
+  const closeLoginBtn = document.getElementById('closeLoginBtn');
   const loginForm = document.getElementById('loginForm');
   const pwInput = document.getElementById('pwInput');
   const pwError = document.getElementById('pwError');
+  const adminBar = document.getElementById('adminBar');
+  const adminSection = document.getElementById('adminSection');
+  const logoutBtn = document.getElementById('logoutBtn');
 
-  document.getElementById('openLoginBtn').addEventListener('click', () => {
-    if (isAdmin){
-      document.getElementById('adminSection').scrollIntoView({behavior:'smooth'});
+  function openLogin(){
+    if (isAdmin) {
+      toggleAdmin(true);
       return;
     }
     loginOverlay.classList.add('open');
-    pwError.style.display = 'none';
     pwInput.value = '';
-    setTimeout(() => pwInput.focus(), 150);
-  });
+    pwError.style.display = 'none';
+    setTimeout(() => pwInput.focus(), 100);
+  }
 
-  document.getElementById('closeLoginBtn').addEventListener('click', () => loginOverlay.classList.remove('open'));
-  loginOverlay.addEventListener('click', (e) => { if (e.target === loginOverlay) loginOverlay.classList.remove('open'); });
+  function closeLogin(){
+    loginOverlay.classList.remove('open');
+  }
+
+  openLoginBtn.addEventListener('click', openLogin);
+  closeLoginBtn.addEventListener('click', closeLogin);
+  loginOverlay.addEventListener('click', (e) => { if(e.target === loginOverlay) closeLogin(); });
 
   loginForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (pwInput.value === ADMIN_CODE){
+    if (pwInput.value === ADMIN_CODE) {
       isAdmin = true;
-      loginOverlay.classList.remove('open');
-      document.getElementById('adminBar').style.display = 'block';
-      document.getElementById('adminSection').classList.add('open');
-      showToast('تم تسجيل الدخول إلى لوحة التحكم');
-      setTimeout(() => document.getElementById('adminSection').scrollIntoView({behavior:'smooth'}), 200);
+      closeLogin();
+      toggleAdmin(true);
+      showToast('مرحباً بك في لوحة التحكم');
     } else {
       pwError.style.display = 'block';
-      pwInput.value = '';
-      pwInput.focus();
     }
   });
 
-  document.getElementById('logoutBtn').addEventListener('click', () => {
+  logoutBtn.addEventListener('click', () => {
     isAdmin = false;
-    resetForm();
-    document.getElementById('adminBar').style.display = 'none';
-    document.getElementById('adminSection').classList.remove('open');
-    showToast('تم تسجيل الخروج من لوحة التحكم');
-    window.scrollTo({top:0, behavior:'smooth'});
+    toggleAdmin(false);
+    showToast('تم تسجيل الخروج');
   });
 
-  /* ---------- UTIL ---------- */
-  function escapeHtml(str){
-    return String(str ?? '').replace(/[&<>"']/g, (m) => ({
-      '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-    }[m]));
+  function toggleAdmin(status){
+    if (status) {
+      adminBar.style.display = 'block';
+      adminSection.classList.add('open');
+      openLoginBtn.textContent = 'لوحة التحكم';
+    } else {
+      adminBar.style.display = 'none';
+      adminSection.classList.remove('open');
+      openLoginBtn.textContent = 'لوحة التحكم';
+      resetForm();
+    }
   }
 </script>
 </body>
