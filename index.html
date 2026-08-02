@@ -491,7 +491,7 @@
   const ADMIN_CODE = '1234';
   const WHATSAPP_NUMBER = '9647756579159';
   const CATEGORY_SEEDS = ['قمصان','بناطيل','جاكيتات','أحذية','إكسسوارات'];
-  const IMGBB_API_KEY = '6d207e02194a847aa98d0a2a901485a5';
+  const IMGBB_API_KEY = '04d24bd7d868ff048494b2910d80770e';
 
   let products = [];
   let activeCategory = 'all';
@@ -585,7 +585,9 @@
         imgPreview.innerHTML = `<img src="${escapeHtml(directUrl)}" alt="Preview">`;
         showToast('تم رفع الصورة بنجاح!');
       } else {
-        showToast('فشل رفع الصورة، حاول مرة أخرى', 'err');
+        const reason = (data && data.error && data.error.message) ? data.error.message : 'سبب غير معروف من الخادم';
+        console.error('imgbb upload failed:', data);
+        showToast('فشل رفع الصورة: ' + reason, 'err');
       }
     } catch(err) {
       console.error(err);
