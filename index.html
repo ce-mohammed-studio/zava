@@ -1,339 +1,524 @@
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-<script>
-  const firebaseConfig = {
-    apiKey: "AIzaSyBng49m0TqFC6lp3dxfDzD8r5pkfw52ypk",
-    authDomain: "shoop-store.firebaseapp.com",
-    projectId: "shoop-store",
-    storageBucket: "shoop-store.firebasestorage.app",
-    messagingSenderId: "662226786339",
-    appId: "1:662226786339:web:8e2a5f6303f65cd21af996"
-  };
-  firebase.initializeApp(firebaseConfig);
-  const db = firebase.firestore();
-  const productsRef = db.collection('products');
-
-  const ADMIN_CODE = '1234';
-  const WHATSAPP_NUMBER = '9647756579159';
-  const CATEGORY_SEEDS = ['قمصان','بناطيل','جاكيتات','أحذية','إكسسوارات'];
-  const IMGBB_API_KEY = '6d207e02194a847aa98d0a2a901485a5';
-
-  let products = [];
-  let activeCategory = 'all';
-  let editingId = null;
-  let isAdmin = false;
-
-  document.getElementById('yearNow').textContent = new Date().getFullYear();
-
-  function showToast(msg, type){
-    const stack = document.getElementById('toastStack');
-    const t = document.createElement('div');
-    t.className = 'toast' + (type === 'err' ? ' err' : '');
-    t.textContent = msg;
-    stack.appendChild(t);
-    setTimeout(() => { t.style.transition='opacity .3s, transform .3s'; t.style.opacity='0'; t.style.transform='translateY(10px)'; setTimeout(()=>t.remove(),300); }, 2600);
-  }
-
-  function escapeHtml(str) {
-    if (!str) return '';
-    return str.replace(/[&<>'"]/g, 
-      tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
-    );
-  }
-
-  function cleanImageUrl(url){
-    if (!url) return '';
-    return url.trim();
-  }
-
-  const pImageFile = document.getElementById('pImageFile');
-  const pImageInput = document.getElementById('pImage');
-  const imgPreview = document.getElementById('imgPreview');
-
-  pImageFile.addEventListener('change', async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    showToast('جاري معالجة ورفع الصورة...');
-
-    try {
-      const compressedBlob = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          const img = new Image();
-          img.onload = () => {
-            const canvas = document.createElement('canvas');
-            let width = img.width;
-            let height = img.height;
-            const maxDim = 1200;
-            if (width > maxDim || height > maxDim) {
-              if (width > height) {
-                height = Math.round((height * maxDim) / width);
-                width = maxDim;
-              } else {
-                width = Math.round((width * maxDim) / height);
-                height = maxDim;
-              }
-            }
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0, width, height);
-            canvas.toBlob((blob) => {
-              if (blob) resolve(blob);
-              else reject(new Error('Canvas blob failed'));
-            }, 'image/jpeg', 0.85);
-          };
-          img.onerror = reject;
-          img.src = event.target.result;
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-
-      const formData = new FormData();
-      formData.append('image', compressedBlob, 'upload.jpg');
-
-      const res = await fetch(`https://api.imgbb.com/1/upload?key=${IMGBB_API_KEY}`, {
-        method: 'POST',
-        body: formData
-      });
-      const data = await res.json();
-
-      if (data.success) {
-        const directUrl = data.data.url;
-        pImageInput.value = directUrl;
-        imgPreview.innerHTML = `<img src="${escapeHtml(directUrl)}" alt="Preview">`;
-        showToast('تم رفع الصورة بنجاح!');
-      } else {
-        showToast('فشل رفع الصورة، حاول مرة أخرى', 'err');
-      }
-    } catch(err) {
-      console.error(err);
-      showToast('حدث خطأ أثناء معالجة الصورة أو الرفع', 'err');
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>متجري الإلكتروني - Storefront</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card-bg: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --primary: #6366f1;
+      --primary-hover: #4f46e5;
+      --danger: #ef4444;
+      --success: #22c55e;
+      --radius: 12px;
     }
-  });
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background-color: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
+    
+    header { background: var(--card-bg); border-bottom: 1px solid var(--border); padding: 1rem 2rem; display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 100; }
+    .logo { font-size: 1.25rem; font-weight: bold; color: var(--primary); }
+    .admin-bar-btn { background: transparent; border: 1px solid var(--border); color: var(--text); padding: 0.5rem 1rem; border-radius: var(--radius); cursor: pointer; transition: 0.2s; }
+    .admin-bar-btn:hover { background: var(--border); }
 
-  productsRef.orderBy('createdAt','desc').onSnapshot((snapshot) => {
-    products = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-    renderTabs();
-    renderStorefront();
-    renderAdminList();
-    renderCategoryOptions();
-  }, (err) => {
-    console.error(err);
-    showToast('تعذّر الاتصال بقاعدة البيانات', 'err');
-  });
+    .container { max-width: 1200px; margin: 0 auto; width: 100%; padding: 2rem 1rem; flex: 1; }
+    
+    .tabs-wrap { display: flex; gap: 0.5rem; overflow-x: auto; padding-bottom: 1rem; margin-bottom: 2rem; }
+    .tab-pill { background: var(--card-bg); border: 1px solid var(--border); color: var(--text); padding: 0.5rem 1rem; border-radius: 20px; cursor: pointer; white-space: nowrap; transition: 0.2s; }
+    .tab-pill.active { background: var(--primary); border-color: var(--primary); }
 
-  function getCategories(){
-    const set = new Set(products.map(p => (p.category || '').trim()).filter(Boolean));
-    return Array.from(set);
-  }
+    .products-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1.5rem; }
+    .product-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; transition: transform 0.2s; }
+    .product-card:hover { transform: translateY(-4px); }
+    .product-media { width: 100%; height: 200px; background: #000; position: relative; }
+    .product-media img { width: 100%; height: 100%; object-fit: cover; }
+    .no-img { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--text-muted); font-size: 0.85rem; }
+    .cat-badge { position: absolute; top: 10px; right: 10px; background: rgba(0,0,0,0.7); backdrop-filter: blur(4px); padding: 0.25rem 0.75rem; border-radius: 10px; font-size: 0.75rem; }
+    
+    .product-body { padding: 1.25rem; display: flex; flex-direction: column; flex: 1; }
+    .product-body h3 { font-size: 1.1rem; margin-bottom: 0.5rem; }
+    .desc { color: var(--text-muted); font-size: 0.85rem; margin-bottom: 1rem; flex: 1; }
+    .price-row { display: flex; justify-content: space-between; align-items: center; margin-top: auto; }
+    .price { font-weight: bold; color: var(--success); font-size: 1.1rem; }
+    .whatsapp-btn { background: #25d366; color: #fff; padding: 0.5rem 1rem; border-radius: var(--radius); text-decoration: none; font-size: 0.85rem; display: flex; align-items: center; gap: 0.4rem; font-weight: 500; }
+    
+    /* لوحة التحكم */
+    .admin-section { display: none; background: var(--card-bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 2rem; margin-bottom: 3rem; }
+    .admin-section.open { display: block; }
+    .admin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; }
+    @media(max-width: 768px){ .admin-grid { grid-template-columns: 1fr; } }
+    
+    .form-group { margin-bottom: 1rem; }
+    .form-group label { display: block; margin-bottom: 0.4rem; font-size: 0.85rem; color: var(--text-muted); }
+    .form-control { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 0.75rem; border-radius: var(--radius); outline: none; }
+    .form-control:focus { border-color: var(--primary); }
+    
+    .btn { background: var(--primary); color: #fff; border: none; padding: 0.75rem 1.5rem; border-radius: var(--radius); cursor: pointer; font-weight: bold; transition: 0.2s; }
+    .btn:hover { background: var(--primary-hover); }
+    .btn-danger { background: var(--danger); }
+    .btn-secondary { background: var(--border); color: var(--text); }
+    
+    .admin-list { max-height: 400px; overflow-y: auto; display: flex; flex-direction: column; gap: 0.75rem; }
+    .admin-row { display: flex; align-items: center; gap: 1rem; background: var(--bg); padding: 0.75rem; border-radius: var(--radius); border: 1px solid var(--border); }
+    .admin-row .thumb { width: 50px; height: 50px; background: #000; border-radius: 8px; overflow: hidden; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+    .admin-row .thumb img { width: 100%; height: 100%; object-fit: cover; }
+    .admin-row .meta { flex: 1; min-width: 0; }
+    .admin-row .meta h5 { font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .admin-row .meta .sub { font-size: 0.75rem; color: var(--text-muted); }
+    .admin-row .acts { display: flex; gap: 0.5rem; }
+    .icon-btn { background: transparent; border: 1px solid var(--border); color: var(--text); width: 32px; height: 32px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+    .icon-btn:hover { background: var(--border); }
 
-  function renderTabs(){
-    const wrap = document.getElementById('tabsWrap');
-    const cats = getCategories();
-    if (activeCategory !== 'all' && !cats.includes(activeCategory)) activeCategory = 'all';
-    let html = `<button class="tab-pill ${activeCategory==='all'?'active':''}" data-cat="all">الكل</button>`;
-    cats.forEach(c => {
-      html += `<button class="tab-pill ${activeCategory===c?'active':''}" data-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`;
-    });
-    wrap.innerHTML = html;
-    wrap.querySelectorAll('.tab-pill').forEach(btn => {
-      btn.addEventListener('click', () => {
-        activeCategory = btn.dataset.cat;
-        renderTabs();
-        renderStorefront();
-      });
-    });
-  }
+    /* Modal */
+    .overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.7); backdrop-filter: blur(4px); display: none; align-items: center; justify-content: center; z-index: 1000; }
+    .overlay.open { display: flex; }
+    .modal { background: var(--card-bg); border: 1px solid var(--border); padding: 2rem; border-radius: var(--radius); width: 100%; max-width: 400px; }
 
-  function renderCategoryOptions(){
-    const list = document.getElementById('categoryOptions');
-    const cats = new Set([...CATEGORY_SEEDS, ...getCategories()]);
-    list.innerHTML = Array.from(cats).map(c => `<option value="${escapeHtml(c)}"></option>`).join('');
-  }
+    /* Toast */
+    .toast-stack { position: fixed; bottom: 20px; left: 20px; z-index: 2000; display: flex; flex-direction: column; gap: 0.5rem; }
+    .toast { background: var(--card-bg); border: 1px solid var(--border); padding: 0.75rem 1.25rem; border-radius: var(--radius); box-shadow: 0 4px 12px rgba(0,0,0,0.3); font-size: 0.9rem; animation: slideIn 0.3s ease; }
+    .toast.err { border-color: var(--danger); }
+    @keyframes slideIn { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 
-  function renderStorefront(){
-    const grid = document.getElementById('productsGrid');
-    const list = activeCategory === 'all' ? products : products.filter(p => p.category === activeCategory);
+    .empty-state { text-align: center; padding: 3rem; color: var(--text-muted); }
+  </style>
+</head>
+<body>
 
-    if (list.length === 0){
-      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">
-        <strong>لا توجد منتجات هنا بعد</strong>
-        عند إضافة قطع جديدة من لوحة التحكم، ستظهر مباشرة في هذا القسم.
-      </div>`;
-      return;
-    }
+  <header>
+    <div class="logo">متجري الإلكتروني</div>
+    <div style="display: flex; gap: 10px; align-items: center;">
+      <button class="admin-bar-btn" id="openLoginBtn">لوحة التحكم</button>
+      <button class="admin-bar-btn btn-danger" id="logoutBtn" style="display:none;">خروج</button>
+    </div>
+  </header>
 
-    grid.innerHTML = list.map(p => {
-      const priceNum = Number(p.price || 0).toLocaleString('en-US');
-      const waText = encodeURIComponent(`مرحباً، أرغب بطلب المنتج: ${p.name} - السعر: ${priceNum} د.ع`);
-      const safeImgUrl = cleanImageUrl(p.image);
-      return `
-      <div class="product-card">
-        <div class="product-media">
-          ${safeImgUrl ? `<img src="${escapeHtml(safeImgUrl)}" alt="${escapeHtml(p.name)}" loading="lazy" onerror="this.parentElement.innerHTML='<div class=no-img>تعذّر تحميل الصورة</div>'">` : `<div class="no-img">لا توجد صورة</div>`}
-          ${p.category ? `<span class="cat-badge">${escapeHtml(p.category)}</span>` : ``}
-        </div>
-        <div class="product-body">
-          <h3>${escapeHtml(p.name)}</h3>
-          ${p.description ? `<p class="desc">${escapeHtml(p.description)}</p>` : ``}
-          <div class="price-row">
-            <span class="price num">${priceNum}</span>
-            <a class="whatsapp-btn" target="_blank" rel="noopener" href="https://wa.me/${WHATSAPP_NUMBER}?text=${waText}">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.79.47 3.46 1.29 4.9L2 22l5.31-1.39a9.87 9.87 0 0 0 4.73 1.2h.01c5.46 0 9.9-4.45 9.9-9.9C21.95 6.45 17.5 2 12.04 2Zm0 18.02h-.01a8.1 8.1 0 0 1-4.13-1.13l-.3-.18-3.15.83.84-3.07-.19-.32a8.13 8.13 0 1 1 6.94 3.87Z"/></svg>
-              اطلب عبر واتساب
-            </a>
+  <div class="container">
+    
+    <!-- قسم لوحة التحكم -->
+    <section class="admin-section" id="adminSection">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem;">
+        <h2 id="formTitle">إضافة منتج جديد</h2>
+        <span id="editingFlag" style="background:var(--primary); font-size:0.75rem; padding:0.25rem 0.5rem; border-radius:4px; display:none;">وضع التعديل نشط</span>
+      </div>
+      
+      <div class="admin-grid">
+        <form id="productForm">
+          <div class="form-group">
+            <label>اسم المنتج</label>
+            <input type="text" id="pName" class="form-control" required>
+          </div>
+          <div class="form-group">
+            <label>السعر (د.ع)</label>
+            <input type="number" id="pPrice" class="form-control" required>
+          </div>
+          <div class="form-group">
+            <label>التصنيف</label>
+            <input type="text" id="pCategory" class="form-control" list="categoryOptions" required>
+            <datalist id="categoryOptions"></datalist>
+          </div>
+          <div class="form-group">
+            <label>صورة المنتج (اختر من الهاتف أو الحاسوب)</label>
+            <input type="file" id="pImageFile" class="form-control" accept="image/*" style="margin-bottom: 0.5rem;">
+            <input type="hidden" id="pImage">
+            <div id="imgPreview" style="width: 80px; height: 80px; background: var(--bg); border: 1px dashed var(--border); border-radius: 8px; display: flex; align-items: center; justify-content: center; overflow: hidden; font-size: 0.75rem; color: var(--text-muted);">لا توجد صورة بعد</div>
+          </div>
+          <div class="form-group">
+            <label>وصف المنتج</label>
+            <textarea id="pDesc" class="form-control" rows="3"></textarea>
+          </div>
+          <div style="display: flex; gap: 10px;">
+            <button type="submit" class="btn" id="submitBtn">إضافة المنتج</button>
+            <button type="button" class="btn btn-secondary" id="cancelEditBtn" style="display:none;">إلغاء</button>
+          </div>
+        </form>
+
+        <div>
+          <h4 style="margin-bottom: 1rem;">المنتجات الحالية</h4>
+          <div class="admin-list" id="adminList">
+            <div class="admin-empty">جاري تحميل المنتجات...</div>
           </div>
         </div>
-      </div>`;
-    }).join('');
-  }
+      </div>
+    </section>
 
-  function renderAdminList(){
-    const wrap = document.getElementById('adminList');
-    if (products.length === 0){
-      wrap.innerHTML = `<div class="admin-empty">لم تتم إضافة أي منتج بعد. ابدأ بتعبئة النموذج على اليمين.</div>`;
-      return;
+    <!-- الأقسام والتصنيفات -->
+    <div class="tabs-wrap" id="tabsWrap">
+      <button class="tab-pill active" data-cat="all">الكل</button>
+    </div>
+
+    <!-- شبكة المنتجات للزوار -->
+    <div class="products-grid" id="productsGrid">
+      <div class="empty-state" style="grid-column:1/-1;">جاري تحميل المنتجات...</div>
+    </div>
+  </div>
+
+  <footer style="text-align: center; padding: 2rem; border-top: 1px solid var(--border); color: var(--text-muted); font-size: 0.85rem; margin-top: auto;">
+    جميع الحقوق محفوظة &copy; <span id="yearNow"></span>
+  </footer>
+
+  <!-- نافذة تسجيل الدخول -->
+  <div class="overlay" id="loginOverlay">
+    <div class="modal">
+      <h3 style="margin-bottom: 1rem;">تسجيل دخول المشرف</h3>
+      <form id="loginForm">
+        <div class="form-group">
+          <label>رمز المرور (افتراضي: 1234)</label>
+          <input type="password" id="pwInput" class="form-control" required>
+          <span id="pwError" style="color:var(--danger); font-size:0.75rem; display:none; margin-top:0.25rem;">رمز المرور غير صحيح</span>
+        </div>
+        <div style="display: flex; gap: 10px; justify-content: flex-end;">
+          <button type="button" class="btn btn-secondary" id="closeLoginBtn">إلغاء</button>
+          <button type="submit" class="btn">دخول</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack"></div>
+
+  <!-- سكربتات Firebase والتشغيل -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script>
+    const firebaseConfig = {
+      apiKey: "AIzaSyBng49m0TqFC6lp3dxfDzD8r5pkfw52ypk",
+      authDomain: "shoop-store.firebaseapp.com",
+      projectId: "shoop-store",
+      storageBucket: "shoop-store.firebasestorage.app",
+      messagingSenderId: "662226786339",
+      appId: "1:662226786339:web:8e2a5f6303f65cd21af996"
+    };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.firestore();
+    const productsRef = db.collection('products');
+
+    const ADMIN_CODE = '1234';
+    const WHATSAPP_NUMBER = '9647756579159';
+    const CATEGORY_SEEDS = ['قمصان','بناطيل','جاكيتات','أحذية','إكسسوارات'];
+    const IMGBB_API_KEY = '6d207e02194a847aa98d0a2a901485a5';
+
+    let products = [];
+    let activeCategory = 'all';
+    let editingId = null;
+    let isAdmin = false;
+
+    document.getElementById('yearNow').textContent = new Date().getFullYear();
+
+    function showToast(msg, type){
+      const stack = document.getElementById('toastStack');
+      const t = document.createElement('div');
+      t.className = 'toast' + (type === 'err' ? ' err' : '');
+      t.textContent = msg;
+      stack.appendChild(t);
+      setTimeout(() => { t.style.transition='opacity .3s, transform .3s'; t.style.opacity='0'; t.style.transform='translateY(10px)'; setTimeout(()=>t.remove(),300); }, 2600);
     }
-    wrap.innerHTML = products.map(p => {
-      const priceNum = Number(p.price || 0).toLocaleString('en-US');
-      const safeThumbUrl = cleanImageUrl(p.image);
-      return `
-      <div class="admin-row">
-        <div class="thumb">${safeThumbUrl ? `<img src="${escapeHtml(safeThumbUrl)}" onerror="this.parentElement.innerHTML='—'">` : '—'}</div>
-        <div class="meta">
-          <h5>${escapeHtml(p.name)}</h5>
-          <div class="sub"><span>${escapeHtml(p.category || 'بدون تصنيف')}</span> · <span class="num">${priceNum} د.ع</span></div>
-        </div>
-        <div class="acts">
-          <button class="icon-btn" title="تعديل" data-edit="${p.id}">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-          </button>
-          <button class="icon-btn" title="حذف" data-del="${p.id}">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0-1 14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2L4 6"/></svg>
-          </button>
-        </div>
-      </div>`;
-    }).join('');
 
-    wrap.querySelectorAll('[data-edit]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.edit;
-        const p = products.find(x => x.id === id);
-        if (!p) return;
-        editingId = id;
-        document.getElementById('pName').value = p.name || '';
-        document.getElementById('pPrice').value = p.price || '';
-        document.getElementById('pCategory').value = p.category || '';
-        document.getElementById('pImage').value = p.image || '';
-        document.getElementById('pDesc').value = p.description || '';
-        imgPreview.innerHTML = p.image ? `<img src="${escapeHtml(p.image)}" alt="Preview">` : 'لا توجد صورة بعد';
-        document.getElementById('formTitle').textContent = 'تعديل المنتج';
-        document.getElementById('editingFlag').classList.add('show');
-        document.getElementById('submitBtn').textContent = 'حفظ التعديلات';
-        document.getElementById('cancelEditBtn').style.display = 'inline-flex';
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      });
-    });
+    function escapeHtml(str) {
+      if (!str) return '';
+      return str.replace(/[&<>'"]/g, 
+        tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag] || tag)
+      );
+    }
 
-    wrap.querySelectorAll('[data-del]').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const id = btn.dataset.del;
-        if (confirm('هل أنت متأكد من حذف هذا المنتج؟')) {
-          try {
-            await productsRef.doc(id).delete();
-            showToast('تم حذف المنتج بنجاح');
-          } catch(err) {
-            showToast('تعذّر حذف المنتج', 'err');
-          }
+    function cleanImageUrl(url){
+      if (!url) return '';
+      return url.trim();
+    }
+
+    const pImageFile = document.getElementById('pImageFile');
+    const pImageInput = document.getElementById('pImage');
+    const imgPreview = document.getElementById('imgPreview');
+
+    pImageFile.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      showToast('جاري معالجة ورفع الصورة...');
+
+      try {
+        const compressedBlob = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = (event) => {
+            const img = new Image();
+            img.onload = () => {
+              const canvas = document.createElement('canvas');
+              let width = img.width;
+              let height = img.height;
+              const maxDim = 1200;
+              if (width > maxDim || height > maxDim) {
+                if (width > height) {
+                  height = Math.round((height * maxDim) / width);
+                  width = maxDim;
+                } else {
+                  width = Math.round((width * maxDim) / height);
+                  height = maxDim;
+                }
+              }
+              canvas.width = width;
+              canvas.height = height;
+              const ctx = canvas.getContext('2d');
+              ctx.drawImage(img, 0, 0, width, height);
+              canvas.toBlob((blob) => {
+                if (blob) resolve(blob);
+                else reject(new Error('Canvas blob failed'));
+              }, 'image/jpeg', 0.85);
+            };
+            img.onerror = reject;
+            img.src = event.target.result;
+          };
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+
+        const formData = new FormData();
+        formData.append('image', compressedBlob, 'upload.jpg');
+
+        const res = await fetch(`https://api.imgbb.com/1/upload?key=${IMGBB_API_KEY}`, {
+          method: 'POST',
+          body: formData
+        });
+        const data = await res.json();
+
+        if (data.success) {
+          const directUrl = data.data.url;
+          pImageInput.value = directUrl;
+          imgPreview.innerHTML = `<img src="${escapeHtml(directUrl)}" alt="Preview">`;
+          showToast('تم رفع الصورة بنجاح!');
+        } else {
+          showToast('فشل رفع الصورة، حاول مرة أخرى', 'err');
         }
-      });
-    });
-  }
-
-  // Login & Modal controls
-  const loginOverlay = document.getElementById('loginOverlay');
-  document.getElementById('openLoginBtn').addEventListener('click', () => {
-    if (isAdmin) {
-      document.getElementById('adminSection').classList.toggle('open');
-      window.scrollTo({ top: document.getElementById('adminSection').offsetTop, behavior: 'smooth' });
-    } else {
-      loginOverlay.classList.add('open');
-      document.getElementById('pwInput').value = '';
-      document.getElementById('pwError').style.display = 'none';
-    }
-  });
-
-  document.getElementById('closeLoginBtn').addEventListener('click', () => loginOverlay.classList.remove('open'));
-  loginOverlay.addEventListener('click', (e) => { if (e.target === loginOverlay) loginOverlay.classList.remove('open'); });
-
-  document.getElementById('loginForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const val = document.getElementById('pwInput').value;
-    if (val === ADMIN_CODE) {
-      isAdmin = true;
-      loginOverlay.classList.remove('open');
-      document.getElementById('adminBar').style.display = 'block';
-      document.getElementById('adminSection').classList.add('open');
-      showToast('مرحباً بك في وضع الإدارة');
-      window.scrollTo({ top: document.getElementById('adminSection').offsetTop, behavior: 'smooth' });
-    } else {
-      document.getElementById('pwError').style.display = 'block';
-    }
-  });
-
-  document.getElementById('logoutBtn').addEventListener('click', () => {
-    isAdmin = false;
-    document.getElementById('adminBar').style.display = 'none';
-    document.getElementById('adminSection').classList.remove('open');
-    showToast('تم تسجيل الخروج من لوحة التحكم');
-  });
-
-  const productForm = document.getElementById('productForm');
-  productForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const name = document.getElementById('pName').value.trim();
-    const price = Number(document.getElementById('pPrice').value);
-    const category = document.getElementById('pCategory').value.trim();
-    const image = document.getElementById('pImage').value.trim();
-    const description = document.getElementById('pDesc').value.trim();
-
-    if (!name || isNaN(price) || !category) {
-      showToast('يرجى تعبئة الحقول الأساسية', 'err');
-      return;
-    }
-
-    const payload = { name, price, category, image, description, createdAt: firebase.firestore.FieldValue.serverTimestamp() };
-
-    try {
-      if (editingId) {
-        delete payload.createdAt;
-        await productsRef.doc(editingId).update(payload);
-        showToast('تم تحديث المنتج بنجاح');
-        resetForm();
-      } else {
-        await productsRef.add(payload);
-        showToast('تمت إضافة المنتج بنجاح');
-        resetForm();
+      } catch(err) {
+        console.error(err);
+        showToast('حدث خطأ أثناء معالجة الصورة أو الرفع', 'err');
       }
-    } catch(err) {
+    });
+
+    productsRef.orderBy('createdAt','desc').onSnapshot((snapshot) => {
+      products = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+      renderTabs();
+      renderStorefront();
+      renderAdminList();
+      renderCategoryOptions();
+    }, (err) => {
       console.error(err);
-      showToast('حدث خطأ أثناء حفظ المنتج', 'err');
+      showToast('تعذّر الاتصال بقاعدة البيانات', 'err');
+    });
+
+    function getCategories(){
+      const set = new Set(products.map(p => (p.category || '').trim()).filter(Boolean));
+      return Array.from(set);
     }
-  });
 
-  function resetForm() {
-    editingId = null;
-    productForm.reset();
-    pImageInput.value = '';
-    imgPreview.innerHTML = 'لا توجد صورة بعد';
-    document.getElementById('formTitle').textContent = 'إضافة منتج جديد';
-    document.getElementById('editingFlag').classList.remove('show');
-    document.getElementById('submitBtn').textContent = 'إضافة المنتج';
-    document.getElementById('cancelEditBtn').style.display = 'none';
-  }
+    function renderTabs(){
+      const wrap = document.getElementById('tabsWrap');
+      const cats = getCategories();
+      if (activeCategory !== 'all' && !cats.includes(activeCategory)) activeCategory = 'all';
+      let html = `<button class="tab-pill ${activeCategory==='all'?'active':''}" data-cat="all">الكل</button>`;
+      cats.forEach(c => {
+        html += `<button class="tab-pill ${activeCategory===c?'active':''}" data-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`;
+      });
+      wrap.innerHTML = html;
+      wrap.querySelectorAll('.tab-pill').forEach(btn => {
+        btn.addEventListener('click', () => {
+          activeCategory = btn.dataset.cat;
+          renderTabs();
+          renderStorefront();
+        });
+      });
+    }
 
-  document.getElementById('cancelEditBtn').addEventListener('click', resetForm);
-</script>
+    function renderCategoryOptions(){
+      const list = document.getElementById('categoryOptions');
+      const cats = new Set([...CATEGORY_SEEDS, ...getCategories()]);
+      list.innerHTML = Array.from(cats).map(c => `<option value="${escapeHtml(c)}"></option>`).join('');
+    }
+
+    function renderStorefront(){
+      const grid = document.getElementById('productsGrid');
+      const list = activeCategory === 'all' ? products : products.filter(p => p.category === activeCategory);
+
+      if (list.length === 0){
+        grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">
+          <strong>لا توجد منتجات هنا بعد</strong><br>عند إضافة قطع جديدة من لوحة التحكم، ستظهر مباشرة في هذا القسم.
+        </div>`;
+        return;
+      }
+
+      grid.innerHTML = list.map(p => {
+        const priceNum = Number(p.price || 0).toLocaleString('en-US');
+        const waText = encodeURIComponent(`مرحباً، أرغب بطلب المنتج: ${p.name} - السعر: ${priceNum} د.ع`);
+        const safeImgUrl = cleanImageUrl(p.image);
+        return `
+        <div class="product-card">
+          <div class="product-media">
+            ${safeImgUrl ? `<img src="${escapeHtml(safeImgUrl)}" alt="${escapeHtml(p.name)}" loading="lazy" onerror="this.parentElement.innerHTML='<div class=no-img>تعذّر تحميل الصورة</div>'">` : `<div class="no-img">لا توجد صورة</div>`}
+            ${p.category ? `<span class="cat-badge">${escapeHtml(p.category)}</span>` : ``}
+          </div>
+          <div class="product-body">
+            <h3>${escapeHtml(p.name)}</h3>
+            ${p.description ? `<p class="desc">${escapeHtml(p.description)}</p>` : ``}
+            <div class="price-row">
+              <span class="price">${priceNum} د.ع</span>
+              <a class="whatsapp-btn" target="_blank" rel="noopener" href="https://wa.me/${WHATSAPP_NUMBER}?text=${waText}">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.79.47 3.46 1.29 4.9L2 22l5.31-1.39a9.87 9.87 0 0 0 4.73 1.2h.01c5.46 0 9.9-4.45 9.9-9.9C21.95 6.45 17.5 2 12.04 2Zm0 18.02h-.01a8.1 8.1 0 0 1-4.13-1.13l-.3-.18-3.15.83.84-3.07-.19-.32a8.13 8.13 0 1 1 6.94 3.87Z"/></svg>
+                طلب
+              </a>
+            </div>
+          </div>
+        </div>`;
+      }).join('');
+    }
+
+    function renderAdminList(){
+      const wrap = document.getElementById('adminList');
+      if (products.length === 0){
+        wrap.innerHTML = `<div class="admin-empty" style="color:var(--text-muted); font-size:0.85rem; text-align:center; padding:1rem;">لم تتم إضافة أي منتج بعد.</div>`;
+        return;
+      }
+      wrap.innerHTML = products.map(p => {
+        const priceNum = Number(p.price || 0).toLocaleString('en-US');
+        const safeThumbUrl = cleanImageUrl(p.image);
+        return `
+        <div class="admin-row">
+          <div class="thumb">${safeThumbUrl ? `<img src="${escapeHtml(safeThumbUrl)}" onerror="this.parentElement.innerHTML='—'">` : '—'}</div>
+          <div class="meta">
+            <h5>${escapeHtml(p.name)}</h5>
+            <div class="sub"><span>${escapeHtml(p.category || 'بدون تصنيف')}</span> · <span>${priceNum} د.ع</span></div>
+          </div>
+          <div class="acts">
+            <button class="icon-btn" title="تعديل" data-edit="${p.id}">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            </button>
+            <button class="icon-btn" title="حذف" data-del="${p.id}">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0-1 14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2L4 6"/></svg>
+            </button>
+          </div>
+        </div>`;
+      }).join('');
+
+      wrap.querySelectorAll('[data-edit]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.edit;
+          const p = products.find(x => x.id === id);
+          if (!p) return;
+          editingId = id;
+          document.getElementById('pName').value = p.name || '';
+          document.getElementById('pPrice').value = p.price || '';
+          document.getElementById('pCategory').value = p.category || '';
+          document.getElementById('pImage').value = p.image || '';
+          document.getElementById('pDesc').value = p.description || '';
+          imgPreview.innerHTML = p.image ? `<img src="${escapeHtml(p.image)}" alt="Preview">` : 'لا توجد صورة';
+          document.getElementById('formTitle').textContent = 'تعديل المنتج';
+          document.getElementById('editingFlag').style.display = 'inline-block';
+          document.getElementById('submitBtn').textContent = 'حفظ التعديلات';
+          document.getElementById('cancelEditBtn').style.display = 'inline-block';
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+      });
+
+      wrap.querySelectorAll('[data-del]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const id = btn.dataset.del;
+          if (confirm('هل أنت متأكد من حذف هذا المنتج؟')) {
+            try {
+              await productsRef.doc(id).delete();
+              showToast('تم حذف المنتج بنجاح');
+            } catch(err) {
+              showToast('تعذّر حذف المنتج', 'err');
+            }
+          }
+        });
+      });
+    }
+
+    const loginOverlay = document.getElementById('loginOverlay');
+    document.getElementById('openLoginBtn').addEventListener('click', () => {
+      if (isAdmin) {
+        document.getElementById('adminSection').classList.toggle('open');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        loginOverlay.classList.add('open');
+        document.getElementById('pwInput').value = '';
+        document.getElementById('pwError').style.display = 'none';
+      }
+    });
+
+    document.getElementById('closeLoginBtn').addEventListener('click', () => loginOverlay.classList.remove('open'));
+    
+    document.getElementById('loginForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = document.getElementById('pwInput').value;
+      if (val === ADMIN_CODE) {
+        isAdmin = true;
+        loginOverlay.classList.remove('open');
+        document.getElementById('logoutBtn').style.display = 'inline-block';
+        document.getElementById('openLoginBtn').textContent = 'إخفاء لوحة التحكم';
+        document.getElementById('adminSection').classList.add('open');
+        showToast('مرحباً بك في لوحة التحكم');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        document.getElementById('pwError').style.display = 'block';
+      }
+    });
+
+    document.getElementById('logoutBtn').addEventListener('click', () => {
+      isAdmin = false;
+      document.getElementById('logoutBtn').style.display = 'none';
+      document.getElementById('openLoginBtn').textContent = 'لوحة التحكم';
+      document.getElementById('adminSection').classList.remove('open');
+      showToast('تم تسجيل الخروج');
+    });
+
+    const productForm = document.getElementById('productForm');
+    productForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('pName').value.trim();
+      const price = Number(document.getElementById('pPrice').value);
+      const category = document.getElementById('pCategory').value.trim();
+      const image = document.getElementById('pImage').value.trim();
+      const description = document.getElementById('pDesc').value.trim();
+
+      if (!name || isNaN(price) || !category) {
+        showToast('يرجى تعبئة الحقول الأساسية', 'err');
+        return;
+      }
+
+      const payload = { name, price, category, image, description, createdAt: firebase.firestore.FieldValue.serverTimestamp() };
+
+      try {
+        if (editingId) {
+          delete payload.createdAt;
+          await productsRef.doc(editingId).update(payload);
+          showToast('تم تحديث المنتج بنجاح');
+          resetForm();
+        } else {
+          await productsRef.add(payload);
+          showToast('تمت إضافة المنتج بنجاح');
+          resetForm();
+        }
+      } catch(err) {
+        console.error(err);
+        showToast('حدث خطأ أثناء حفظ المنتج', 'err');
+      }
+    });
+
+    function resetForm() {
+      editingId = null;
+      productForm.reset();
+      pImageInput.value = '';
+      imgPreview.innerHTML = 'لا توجد صورة';
+      document.getElementById('formTitle').textContent = 'إضافة منتج جديد';
+      document.getElementById('editingFlag').style.display = 'none';
+      document.getElementById('submitBtn').textContent = 'إضافة المنتج';
+      document.getElementById('cancelEditBtn').style.display = 'none';
+    }
+
+    document.getElementById('cancelEditBtn').addEventListener('click', resetForm);
+  </script>
+</body>
+</html>
